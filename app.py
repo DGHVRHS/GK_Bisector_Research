@@ -67,6 +67,7 @@ def compute_rankings(data, min_shots, zone_filter="All", sort_metric="total_gsaa
         filtered_data = filtered_data[filtered_data['angle_zone'] == zone_filter]
         
     gk_stats = filtered_data.groupby('goalkeeper').agg(
+        matches_played=('match_id', 'nunique'),
         shots_faced=('is_goal', 'count'),
         actual_goals=('is_goal', 'sum'),
         avg_pre_shot_xg=('pre_shot_xg', 'mean'),
@@ -110,7 +111,6 @@ page = st.sidebar.radio("Select View:", [
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("Filter Settings")
-# Default to 100 shots faced to match Table 2 in Greene (2026)
 min_shots = st.sidebar.slider("Minimum Shots Faced Filter:", 1, 300, 100)
 zone_filter = st.sidebar.selectbox("Angle Zone Filter:", ["All", "Central", "Wide/Tight"])
 sort_choice = st.sidebar.selectbox(
@@ -142,12 +142,13 @@ if page == "📊 Executive Scouting Dashboard":
     if not rankings_df.empty:
         st.dataframe(
             rankings_df[[
-                'goalkeeper', 'shots_faced', 'actual_goals', 'avg_pre_shot_xg',
+                'goalkeeper', 'matches_played', 'shots_faced', 'actual_goals', 'avg_pre_shot_xg',
                 'avg_model_prob', 'total_gsaa', 'gsaa_per_shot',
                 'avg_bisector_error', 'avg_depth', 'calibrated_scouting_score'
             ]]
             .rename(columns={
                 'goalkeeper': 'Goalkeeper',
+                'matches_played': 'Matches',
                 'shots_faced': 'Shots Faced',
                 'actual_goals': 'Actual Goals',
                 'avg_pre_shot_xg': 'Mean xG_pre',
@@ -240,12 +241,13 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
         gk_data = df[df['goalkeeper'] == selected_gk]
         gk_rank = rankings_df[rankings_df['goalkeeper'] == selected_gk].iloc[0]
         
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Shots Faced", f"{int(gk_rank['shots_faced'])} ({int(gk_rank['actual_goals'])} Goals)")
-        m2.metric("Total Positional GSAA", f"{gk_rank['total_gsaa']:+.2f}")
-        m3.metric("Mean GSAA_pos / Shot", f"{gk_rank['gsaa_per_shot']:+.4f}")
-        m4.metric("Avg Bisector Error", f"{gk_rank['avg_bisector_error']:.2f} yds")
-        m5.metric("Avg Line Depth", f"{gk_rank['avg_depth']:.2f} yds")
+        m1, m2, m3, m4, m5, m6 = st.columns(6)
+        m1.metric("Shots Faced", f"{int(gk_rank['shots_faced']):,}")
+        m2.metric("Goals Conceded", f"{int(gk_rank['actual_goals']):,}")
+        m3.metric("Total Positional GSAA", f"{gk_rank['total_gsaa']:+.2f}")
+        m4.metric("Mean GSAA_pos / Shot", f"{gk_rank['gsaa_per_shot']:+.4f}")
+        m5.metric("Avg Bisector Error", f"{gk_rank['avg_bisector_error']:.2f} yds")
+        m6.metric("Avg Line Depth", f"{gk_rank['avg_depth']:.2f} yds")
         
         st.markdown("---")
         col_p1, col_p2 = st.columns([3, 2])
@@ -299,7 +301,6 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
 elif page == "🤖 Model Insights & SHAP":
     st.subheader("🤖 Calibrated XGBoost & TreeSHAP Positional Risk Drivers")
     
-    # Out-of-fold validation metrics from Section 4.1 & Section 4.3 of Greene (2026)
     depth_corr = df['gk_depth'].corr(df['positional_gsaa']) if not df.empty else -0.281
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
     m_col1.metric("5-Fold OOF ROC AUC", "0.807")
@@ -408,12 +409,10 @@ elif page == "📐 Interactive Geometry Simulator":
     t_goal = (120.0 - shot_x) / b_vec[0]
     bisector_goal_pt = shot + t_goal * b_vec
     
-    # Position GK at specified line depth (120 - depth) along the angle bisector
     t_gk = ((120.0 - depth) - shot_x) / b_vec[0]
     ideal_gk = shot + t_gk * b_vec
     actual_gk = ideal_gk + drift * b_perp
     
-    # Exact 2D cross-product bisector distance per Eq. (4) of paper
     w_vec = actual_gk - shot
     bisector_error = abs(w_vec[0] * b_vec[1] - w_vec[1] * b_vec[0])
 
@@ -421,7 +420,6 @@ elif page == "📐 Interactive Geometry Simulator":
     base_xg = 1.0 / (1.0 + np.exp(-logit_base))
     
     lateral_penalty = 0.25 * (bisector_error ** 1.5)
-    # Over-extension penalty above 3.0 yds (Section 4.3 finding)
     depth_penalty = 0.10 * (max(0.0, depth - 3.0) ** 2)
     
     logit_pos = logit_base + lateral_penalty + depth_penalty
