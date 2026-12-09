@@ -13,7 +13,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# High-Contrast Light Theme Custom CSS
+# High-Contrast Light Theme Custom CSS (with responsive metric sizing to prevent text truncation)
 st.markdown("""
     <style>
     .stApp {
@@ -27,17 +27,22 @@ st.markdown("""
     div[data-testid="stMetric"] {
         background-color: #ffffff !important;
         border: 1px solid #e2e8f0 !important;
-        padding: 15px !important;
+        padding: 14px 16px !important;
         border-radius: 10px !important;
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
     }
     div[data-testid="stMetricLabel"] > label {
         color: #475569 !important;
         font-weight: 600 !important;
+        font-size: 0.85rem !important;
     }
     div[data-testid="stMetricValue"] > div {
         color: #0f172a !important;
         font-weight: 700 !important;
+        font-size: 1.45rem !important;
+        white-space: normal !important;
+        overflow-wrap: break-word !important;
+        line-height: 1.25 !important;
     }
     .scout-callout {
         background-color: #ffffff;
@@ -61,6 +66,19 @@ st.markdown("""
         padding-left: 20px;
         color: #1e293b;
         line-height: 1.6;
+    }
+    .profile-banner {
+        background-color: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-left: 6px solid #0284c7;
+        padding: 14px 20px;
+        border-radius: 8px;
+        margin-bottom: 16px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
     }
     </style>
 """, unsafe_allow_html=True)
@@ -91,6 +109,13 @@ def classify_archetype(row):
         return "Athletic Rescuer"
     else:
         return "High-Risk Target"
+
+ARCHETYPE_DESCRIPTIONS = {
+    "Complete Elite": ("#059669", "Positive pre-shot positioning (GSAA_pos ≥ 0) AND positive post-shot shot-stopping."),
+    "Tactical Organizer": ("#0284c7", "Suppresses shot quality via disciplined angle alignment before the strike, even with average reflex saves."),
+    "Athletic Rescuer": ("#d97706", "Concedes extra positional risk via drift/depth, but compensates with elite post-shot diving and reflexes."),
+    "High-Risk Target": ("#dc2626", "Below-average pre-shot spatial alignment and post-shot shot-stopping relative to baseline xG.")
+}
 
 @st.cache_data
 def compute_rankings(data, min_shots, zone_filter="All", sort_metric="total_gsaa"):
@@ -169,6 +194,14 @@ sort_choice = st.sidebar.selectbox(
         "calibrated_scouting_score": "Calibrated Composite Index"
     }[x]
 )
+
+with st.sidebar.expander("📖 Scout Metric Glossary"):
+    st.markdown("""
+    * **GSAA_pos:** Pre-shot xG minus positional goal probability ($xG_{pre} - P(Goal)_{pos}$). Positive = saves goals via positioning before the shot.
+    * **Reflex GSAA:** Positional goal probability minus actual goals ($P(Goal)_{pos} - Goals$). Isolates post-shot diving & reflexes.
+    * **Bisector Error:** Yards off the ideal shot-to-goalpost center ray ($\le 0.25\text{y}$ optimal; $> 2.0\text{y}$ danger zone).
+    * **Line Depth:** Yards advanced off the goal line ($> 3.0\text{y}$ increases lob/cutback exposure).
+    """)
 
 rankings_df = compute_rankings(df, min_shots, zone_filter, sort_choice)
 
@@ -259,7 +292,6 @@ if page == "📊 Executive Scouting Dashboard":
             ax.axhline(0, color='#94a3b8', linestyle='--', linewidth=1)
             ax.axvline(0, color='#94a3b8', linestyle='--', linewidth=1)
 
-            # Annotate notable leaders and high-profile keepers
             highlight_names = set(display_df.nlargest(3, 'total_gsaa')['goalkeeper']).union(
                 set(display_df.nsmallest(2, 'total_gsaa')['goalkeeper'])
             )
@@ -314,18 +346,82 @@ if page == "📊 Executive Scouting Dashboard":
 # PAGE 2: GOALKEEPER DEEP DIVE PROFILE
 elif page == "🎯 Goalkeeper Deep Dive Profile":
     if not rankings_df.empty:
-        selected_gk = st.selectbox("Select Goalkeeper:", rankings_df['goalkeeper'].unique())
+        sel_col1, sel_col2, sel_col3 = st.columns([2, 1, 2])
+        with sel_col2:
+            order_mode = st.selectbox("Dropdown Order:", ["Leaderboard Rank", "Alphabetical (A–Z)"])
+        
+        gk_list = sorted(rankings_df['goalkeeper'].unique()) if order_mode == "Alphabetical (A–Z)" else rankings_df['goalkeeper'].tolist()
+        
+        with sel_col1:
+            selected_gk = st.selectbox("Select Primary Goalkeeper:", gk_list)
+        with sel_col3:
+            compare_gk = st.selectbox("Compare Head-to-Head With (Optional):", ["None"] + [g for g in gk_list if g != selected_gk])
+
         gk_data = df[df['goalkeeper'] == selected_gk].copy()
         gk_rank = rankings_df[rankings_df['goalkeeper'] == selected_gk].iloc[0]
+        arch = gk_rank['archetype']
+        arch_color, arch_desc = ARCHETYPE_DESCRIPTIONS[arch]
+
+        # Clean full-width Scouting Profile Banner so text never clips or truncates
+        st.markdown(f"""
+            <div class="profile-banner" style="border-left-color: {arch_color};">
+                <div>
+                    <span style="font-size: 0.85rem; color: #475569; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;">Scouting Profile Archetype</span><br>
+                    <span style="font-size: 1.35rem; font-weight: 800; color: {arch_color};">{arch}</span>
+                    <span style="font-size: 0.95rem; color: #334155; margin-left: 10px;">— {arch_desc}</span>
+                </div>
+                <div style="text-align: right; color: #475569; font-size: 0.9rem;">
+                    <strong>Matches Analyzed:</strong> {int(gk_rank['matches_played'])}
+                </div>
+            </div>
+        """, unsafe_allow_html=True)
         
-        # Separate metric cards so Shots Faced and Goals Conceded are never crowded
-        m1, m2, m3, m4, m5, m6 = st.columns(6)
-        m1.metric("Scouting Profile", gk_rank['archetype'])
-        m2.metric("Shots Faced", f"{int(gk_rank['shots_faced']):,}")
-        m3.metric("Goals Conceded", f"{int(gk_rank['actual_goals']):,}")
-        m4.metric("Total GSAA_pos", f"{gk_rank['total_gsaa']:+.2f}", delta=f"{gk_rank['gsaa_pos_per_100']:+.2f} / 100 shots")
-        m5.metric("Post-Shot Reflex GSAA", f"{gk_rank['reflex_gsaa']:+.2f}", delta=f"Net: {gk_rank['net_gsaa']:+.2f} GSAA")
-        m6.metric("Avg Bisector / Depth", f"{gk_rank['avg_bisector_error']:.2f}y / {gk_rank['avg_depth']:.2f}y")
+        # 5 spacious KPI boxes with plenty of room for every number
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Shots Faced", f"{int(gk_rank['shots_faced']):,}")
+        m2.metric("Goals Conceded", f"{int(gk_rank['actual_goals']):,}")
+        m3.metric("Total GSAA_pos", f"{gk_rank['total_gsaa']:+.2f}", delta=f"{gk_rank['gsaa_pos_per_100']:+.2f} / 100 shots")
+        m4.metric("Post-Shot Reflex GSAA", f"{gk_rank['reflex_gsaa']:+.2f}", delta=f"Net: {gk_rank['net_gsaa']:+.2f} GSAA")
+        m5.metric("Avg Bisector / Depth", f"{gk_rank['avg_bisector_error']:.2f}y / {gk_rank['avg_depth']:.2f}y")
+
+        # Optional Head-to-Head Comparison Table
+        if compare_gk != "None":
+            comp_rank = rankings_df[rankings_df['goalkeeper'] == compare_gk].iloc[0]
+            st.markdown(f"##### ⚖️ Head-to-Head Scouting Comparison: **{selected_gk}** vs. **{compare_gk}**")
+            comp_df = pd.DataFrame([gk_rank, comp_rank])[[
+                'goalkeeper', 'archetype', 'shots_faced', 'actual_goals',
+                'total_gsaa', 'gsaa_pos_per_100', 'reflex_gsaa', 'net_gsaa',
+                'avg_bisector_error', 'avg_depth', 'optimal_align_pct', 'danger_drift_pct', 'over_ext_pct'
+            ]].rename(columns={
+                'goalkeeper': 'Goalkeeper',
+                'archetype': 'Profile',
+                'shots_faced': 'Shots',
+                'actual_goals': 'Goals',
+                'total_gsaa': 'Total GSAA_pos',
+                'gsaa_pos_per_100': 'GSAA_pos / 100',
+                'reflex_gsaa': 'Reflex GSAA',
+                'net_gsaa': 'Net GSAA',
+                'avg_bisector_error': 'Bisector Err (y)',
+                'avg_depth': 'Depth (y)',
+                'optimal_align_pct': 'Optimal % (≤0.25y)',
+                'danger_drift_pct': 'Drift % (>2.0y)',
+                'over_ext_pct': 'Over-Ext % (>3.0y)'
+            })
+            st.dataframe(
+                comp_df.style.format({
+                    'Total GSAA_pos': '{:+.2f}',
+                    'GSAA_pos / 100': '{:+.2f}',
+                    'Reflex GSAA': '{:+.2f}',
+                    'Net GSAA': '{:+.2f}',
+                    'Bisector Err (y)': '{:.2f}',
+                    'Depth (y)': '{:.2f}',
+                    'Optimal % (≤0.25y)': '{:.1f}%',
+                    'Drift % (>2.0y)': '{:.1f}%',
+                    'Over-Ext % (>3.0y)': '{:.1f}%'
+                }),
+                use_container_width=True,
+                hide_index=True
+            )
         
         st.markdown("---")
         col_p1, col_p2 = st.columns([3, 2])
@@ -343,7 +439,6 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
             saves = gk_data[gk_data['is_goal'] == 0]
             goals = gk_data[gk_data['is_goal'] == 1]
 
-            # Categorize conceded goals by positional cause from paper thresholds
             goals_drift = goals[goals['bisector_dist'] > 2.0]
             goals_overext = goals[(goals['bisector_dist'] <= 2.0) & (goals['gk_depth'] > 3.0)]
             goals_aligned = goals[(goals['bisector_dist'] <= 2.0) & (goals['gk_depth'] <= 3.0)]
@@ -370,7 +465,6 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
         with col_p2:
             st.subheader("Pre-Shot vs. Post-Shot Value & Zone Splits")
             
-            # Bar chart comparing Baseline xG vs Positional P(Goal) vs Actual Goals
             fig, ax = plt.subplots(figsize=(6, 3.2))
             fig.patch.set_facecolor('#ffffff')
             ax.set_facecolor('#f8fafc')
@@ -388,7 +482,6 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
             ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1', axis='y')
             st.pyplot(fig)
 
-            # Central vs Wide/Tight Angle Split Table
             st.markdown("##### Angle Zone Breakdown (Central ≥25° vs. Wide/Tight)")
             gk_zone = gk_data.groupby('angle_zone').agg(
                 shots=('is_goal', 'count'),
@@ -522,7 +615,6 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
 elif page == "🧭 Interactive Geometry Simulator":
     st.subheader("Interactive Angle Bisector & Positional xG Simulator")
 
-    # Preset Tactical Scenarios for Coaches & Scouts
     preset = st.radio(
         "Load Tactical Match Scenario Preset:",
         [
