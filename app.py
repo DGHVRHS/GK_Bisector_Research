@@ -80,6 +80,18 @@ def load_data():
 
 df = load_data()
 
+def classify_archetype(row):
+    pos_good = row['total_gsaa'] >= 0
+    ref_good = row['reflex_gsaa'] >= 0
+    if pos_good and ref_good:
+        return "Complete Elite"
+    elif pos_good and not ref_good:
+        return "Tactical Organizer"
+    elif not pos_good and ref_good:
+        return "Athletic Rescuer"
+    else:
+        return "High-Risk Target"
+
 @st.cache_data
 def compute_rankings(data, min_shots, zone_filter="All", sort_metric="total_gsaa"):
     if data.empty:
@@ -93,13 +105,18 @@ def compute_rankings(data, min_shots, zone_filter="All", sort_metric="total_gsaa
         matches_played=('match_id', 'nunique'),
         shots_faced=('is_goal', 'count'),
         actual_goals=('is_goal', 'sum'),
+        total_xg_pre=('pre_shot_xg', 'sum'),
+        total_p_goal_pos=('model_goal_prob', 'sum'),
         avg_pre_shot_xg=('pre_shot_xg', 'mean'),
+        avg_model_prob=('model_goal_prob', 'mean'),
         avg_bisector_error=('bisector_dist', 'mean'),
         avg_depth=('gk_depth', 'mean'),
         avg_occlusion=('occlusion_count', 'mean'),
-        avg_model_prob=('model_goal_prob', 'mean'),
         avg_shap_risk=('shap_bisector_impact', 'mean'),
-        total_gsaa=('positional_gsaa', 'sum')
+        total_gsaa=('positional_gsaa', 'sum'),
+        optimal_align_pct=('bisector_dist', lambda s: (s <= 0.25).mean() * 100),
+        danger_drift_pct=('bisector_dist', lambda s: (s > 2.0).mean() * 100),
+        over_ext_pct=('gk_depth', lambda s: (s > 3.0).mean() * 100)
     ).reset_index()
 
     filtered = gk_stats[gk_stats['shots_faced'] >= min_shots].copy()
@@ -107,6 +124,11 @@ def compute_rankings(data, min_shots, zone_filter="All", sort_metric="total_gsaa
         return filtered
 
     filtered['gsaa_per_shot'] = filtered['total_gsaa'] / filtered['shots_faced']
+    filtered['gsaa_pos_per_100'] = filtered['gsaa_per_shot'] * 100
+    filtered['reflex_gsaa'] = filtered['total_p_goal_pos'] - filtered['actual_goals']
+    filtered['reflex_gsaa_per_100'] = (filtered['reflex_gsaa'] / filtered['shots_faced']) * 100
+    filtered['net_gsaa'] = filtered['total_xg_pre'] - filtered['actual_goals']
+    filtered['archetype'] = filtered.apply(classify_archetype, axis=1)
     
     if len(filtered) >= 2:
         filtered['z_prob'] = -zscore(filtered['avg_model_prob'])
@@ -138,10 +160,12 @@ min_shots = st.sidebar.slider("Minimum Shots Faced Filter:", 1, 300, 100)
 zone_filter = st.sidebar.selectbox("Angle Zone Filter:", ["All", "Central", "Wide/Tight"])
 sort_choice = st.sidebar.selectbox(
     "Leaderboard Sort Metric:",
-    options=["total_gsaa", "gsaa_per_shot", "calibrated_scouting_score"],
+    options=["total_gsaa", "gsaa_pos_per_100", "net_gsaa", "optimal_align_pct", "calibrated_scouting_score"],
     format_func=lambda x: {
         "total_gsaa": "Total Positional GSAA (Paper Default)",
-        "gsaa_per_shot": "Mean GSAA_pos / Shot",
+        "gsaa_pos_per_100": "Positional GSAA / 100 Shots",
+        "net_gsaa": "Net Total GSAA (Positioning + Reflexes)",
+        "optimal_align_pct": "Optimal Alignment % (≤ 0.25 yds)",
         "calibrated_scouting_score": "Calibrated Composite Index"
     }[x]
 )
@@ -149,7 +173,7 @@ sort_choice = st.sidebar.selectbox(
 rankings_df = compute_rankings(df, min_shots, zone_filter, sort_choice)
 
 st.title("⚽ Goalkeeper Bisector & Positional Scouting Model")
-st.caption("Empirical Spatial Positioning Framework ($GSAA_{pos} = xG_{pre} - P(Goal)_{pos}$) | StatsBomb Open Data ($N = 98,871$ Shots, $3,961$ Matches)")
+st.caption("Separating Pre-Shot Spatial Positioning ($GSAA_{pos}$) from Post-Shot Execution | StatsBomb Open Data ($N = 98,871$ Shots, $3,961$ Matches)")
 
 # PAGE 1: EXECUTIVE DASHBOARD
 if page == "📊 Executive Scouting Dashboard":
@@ -158,58 +182,115 @@ if page == "📊 Executive Scouting Dashboard":
     col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Total Shots Analyzed", f"{len(df):,}" if not df.empty else "0")
     col2.metric("Goalkeepers Evaluated", f"{len(rankings_df):,}")
-    col3.metric("Avg Bisector Error", f"{df['bisector_dist'].mean():.2f} yds" if not df.empty else "N/A")
-    col4.metric("GK Avg Line Depth", f"{df['gk_depth'].mean():.2f} yds" if not df.empty else "N/A")
-    col5.metric("Central Angle % (≥25°)", f"{(df['angle_zone']=='Central').mean()*100:.1f}%" if not df.empty else "N/A")
+    col3.metric("Optimal Alignment Rate", f"{(df['bisector_dist'] <= 0.25).mean()*100:.1f}%" if not df.empty else "N/A", delta="≤ 0.25 yds benchmark", delta_color="off")
+    col4.metric("Severe Drift Rate", f"{(df['bisector_dist'] > 2.0).mean()*100:.1f}%" if not df.empty else "N/A", delta="> 2.00 yds danger zone", delta_color="off")
+    col5.metric("Over-Extension Rate", f"{(df['gk_depth'] > 3.0).mean()*100:.1f}%" if not df.empty else "N/A", delta="> 3.00 yds off goal line", delta_color="off")
     
     if not rankings_df.empty:
+        archetype_filter = st.multiselect(
+            "Filter Leaderboard by Goalkeeper Archetype:",
+            options=["Complete Elite", "Tactical Organizer", "Athletic Rescuer", "High-Risk Target"],
+            default=["Complete Elite", "Tactical Organizer", "Athletic Rescuer", "High-Risk Target"]
+        )
+        display_df = rankings_df[rankings_df['archetype'].isin(archetype_filter)]
+
         st.dataframe(
-            rankings_df[[
-                'goalkeeper', 'matches_played', 'shots_faced', 'actual_goals', 'avg_pre_shot_xg',
-                'avg_model_prob', 'total_gsaa', 'gsaa_per_shot',
-                'avg_bisector_error', 'avg_depth', 'calibrated_scouting_score'
+            display_df[[
+                'goalkeeper', 'archetype', 'matches_played', 'shots_faced', 'actual_goals',
+                'total_gsaa', 'gsaa_pos_per_100', 'reflex_gsaa', 'net_gsaa',
+                'optimal_align_pct', 'danger_drift_pct', 'over_ext_pct'
             ]]
             .rename(columns={
                 'goalkeeper': 'Goalkeeper',
+                'archetype': 'Scouting Profile',
                 'matches_played': 'Matches',
-                'shots_faced': 'Shots Faced',
-                'actual_goals': 'Actual Goals',
-                'avg_pre_shot_xg': 'Mean xG_pre',
-                'avg_model_prob': 'Mean P(Goal)_pos',
+                'shots_faced': 'Shots',
+                'actual_goals': 'Goals',
                 'total_gsaa': 'Total GSAA_pos',
-                'gsaa_per_shot': 'Mean GSAA_pos / Shot',
-                'avg_bisector_error': 'Avg Bisector Error (yds)',
-                'avg_depth': 'Avg Depth (yds)',
-                'calibrated_scouting_score': 'Calibrated Index'
+                'gsaa_pos_per_100': 'GSAA_pos / 100',
+                'reflex_gsaa': 'Reflex GSAA',
+                'net_gsaa': 'Net Total GSAA',
+                'optimal_align_pct': 'Optimal Align % (≤0.25y)',
+                'danger_drift_pct': 'Danger Drift % (>2.0y)',
+                'over_ext_pct': 'Over-Ext % (>3.0y)'
             })
             .style.format({
-                'Mean xG_pre': '{:.3f}',
-                'Mean P(Goal)_pos': '{:.3f}',
                 'Total GSAA_pos': '{:+.2f}',
-                'Mean GSAA_pos / Shot': '{:+.4f}',
-                'Avg Bisector Error (yds)': '{:.2f}',
-                'Avg Depth (yds)': '{:.2f}',
-                'Calibrated Index': '{:+.2f}'
+                'GSAA_pos / 100': '{:+.2f}',
+                'Reflex GSAA': '{:+.2f}',
+                'Net Total GSAA': '{:+.2f}',
+                'Optimal Align % (≤0.25y)': '{:.1f}%',
+                'Danger Drift % (>2.0y)': '{:.1f}%',
+                'Over-Ext % (>3.0y)': '{:.1f}%'
             })
             .background_gradient(subset=['Total GSAA_pos'], cmap='Blues'),
             use_container_width=True
         )
         
         st.markdown("---")
-        st.subheader("Visual Analytics & Scouting Distributions")
+        st.subheader("Recruitment Archetypes & Spatial Efficiency")
         
         c_chart1, c_chart2 = st.columns(2)
         
         with c_chart1:
-            st.markdown("##### Positional GSAA per Shot vs. Bisector Error")
-            fig, ax = plt.subplots(figsize=(7, 4.5))
+            st.markdown("##### Pre-Shot Positioning vs. Post-Shot Shot-Stopping (Per 100 Shots)")
+            fig, ax = plt.subplots(figsize=(7, 4.8))
+            fig.patch.set_facecolor('#ffffff')
+            ax.set_facecolor('#f8fafc')
+
+            palette = {
+                "Complete Elite": "#059669",
+                "Tactical Organizer": "#0284c7",
+                "Athletic Rescuer": "#d97706",
+                "High-Risk Target": "#dc2626"
+            }
+            for arch, group in display_df.groupby('archetype'):
+                ax.scatter(
+                    group['gsaa_pos_per_100'],
+                    group['reflex_gsaa_per_100'],
+                    label=arch,
+                    color=palette.get(arch, '#64748b'),
+                    s=70,
+                    alpha=0.85,
+                    edgecolors='#0f172a',
+                    linewidths=0.5
+                )
+
+            ax.axhline(0, color='#94a3b8', linestyle='--', linewidth=1)
+            ax.axvline(0, color='#94a3b8', linestyle='--', linewidth=1)
+
+            # Annotate notable leaders and high-profile keepers
+            highlight_names = set(display_df.nlargest(3, 'total_gsaa')['goalkeeper']).union(
+                set(display_df.nsmallest(2, 'total_gsaa')['goalkeeper'])
+            )
+            for _, row in display_df[display_df['goalkeeper'].isin(highlight_names)].iterrows():
+                ax.annotate(
+                    row['goalkeeper'].split()[-1],
+                    (row['gsaa_pos_per_100'], row['reflex_gsaa_per_100']),
+                    xytext=(5, 4),
+                    textcoords='offset points',
+                    fontsize=8.5,
+                    fontweight='bold',
+                    color='#0f172a'
+                )
+
+            ax.set_xlabel("Pre-Shot Positional GSAA / 100 Shots (Spatial IQ)", color='#475569')
+            ax.set_ylabel("Post-Shot Reflex GSAA / 100 Shots (Diving & Reaction)", color='#475569')
+            ax.set_title("Separating Positioning Quality from Reflex Execution", color='#0f172a', fontweight='bold')
+            ax.legend(facecolor='#ffffff', edgecolor='#e2e8f0', labelcolor='#0f172a', fontsize=8.5, loc='best')
+            ax.grid(True, linestyle=':', alpha=0.5, color='#cbd5e1')
+            st.pyplot(fig)
+            
+        with c_chart2:
+            st.markdown("##### Positional GSAA per 100 Shots vs. Bisector Error")
+            fig, ax = plt.subplots(figsize=(7, 4.8))
             fig.patch.set_facecolor('#ffffff')
             ax.set_facecolor('#f8fafc')
             
             scatter = ax.scatter(
-                rankings_df['avg_bisector_error'], 
-                rankings_df['gsaa_per_shot'], 
-                c=rankings_df['total_gsaa'], 
+                display_df['avg_bisector_error'], 
+                display_df['gsaa_pos_per_100'], 
+                c=display_df['total_gsaa'], 
                 cmap='Blues', 
                 s=75, 
                 edgecolors='#0f172a',
@@ -218,113 +299,129 @@ if page == "📊 Executive Scouting Dashboard":
             cbar = plt.colorbar(scatter, ax=ax)
             cbar.set_label("Total GSAA_pos", color='#0f172a')
             
-            top_annot = rankings_df.nlargest(3, 'total_gsaa')
+            top_annot = display_df.nlargest(3, 'total_gsaa')
             for _, row in top_annot.iterrows():
-                ax.annotate(row['goalkeeper'].split()[-1], (row['avg_bisector_error'], row['gsaa_per_shot']),
+                ax.annotate(row['goalkeeper'].split()[-1], (row['avg_bisector_error'], row['gsaa_pos_per_100']),
                             xytext=(5, 5), textcoords='offset points', fontsize=9, fontweight='bold', color='#0284c7')
             
             ax.axhline(0, color='#94a3b8', linestyle='--', alpha=0.7)
             ax.set_xlabel("Average Bisector Error (Yards)", color='#475569')
-            ax.set_ylabel("Mean Positional GSAA per Shot", color='#475569')
-            ax.set_title("Scouting Efficiency Quadrant", color='#0f172a', fontweight='bold')
+            ax.set_ylabel("Positional GSAA / 100 Shots", color='#475569')
+            ax.set_title("Bisector Alignment Efficiency", color='#0f172a', fontweight='bold')
             ax.grid(True, linestyle=':', alpha=0.5, color='#cbd5e1')
             st.pyplot(fig)
-            
-        with c_chart2:
-            st.markdown("##### Positional Performance by Angle Zone")
-            if not df.empty:
-                zone_stats = df.groupby('angle_zone').agg(
-                    avg_xg=('pre_shot_xg', 'mean'),
-                    avg_model_prob=('model_goal_prob', 'mean'),
-                    avg_bisector=('bisector_dist', 'mean')
-                ).reset_index()
-                
-                fig, ax = plt.subplots(figsize=(7, 4.5))
-                fig.patch.set_facecolor('#ffffff')
-                ax.set_facecolor('#f8fafc')
-                
-                x_pos = np.arange(len(zone_stats))
-                width = 0.35
-                
-                ax.bar(x_pos - width/2, zone_stats['avg_xg'], width, label='Pre-Shot xG (Baseline)', color='#94a3b8')
-                ax.bar(x_pos + width/2, zone_stats['avg_model_prob'], width, label='Model P(Goal)_pos (With Position)', color='#0284c7')
-                
-                ax.set_xticks(x_pos)
-                ax.set_xticklabels(zone_stats['angle_zone'], fontweight='bold', color='#0f172a')
-                ax.set_ylabel("Goal Probability", color='#475569')
-                ax.set_title("Central (≥25°) vs. Wide/Tight Shot Risk Mitigation", color='#0f172a', fontweight='bold')
-                ax.legend(facecolor='#ffffff', edgecolor='#e2e8f0', labelcolor='#0f172a')
-                ax.grid(True, linestyle=':', alpha=0.5, color='#cbd5e1')
-                st.pyplot(fig)
 
 # PAGE 2: GOALKEEPER DEEP DIVE PROFILE
 elif page == "🎯 Goalkeeper Deep Dive Profile":
     if not rankings_df.empty:
         selected_gk = st.selectbox("Select Goalkeeper:", rankings_df['goalkeeper'].unique())
-        gk_data = df[df['goalkeeper'] == selected_gk]
+        gk_data = df[df['goalkeeper'] == selected_gk].copy()
         gk_rank = rankings_df[rankings_df['goalkeeper'] == selected_gk].iloc[0]
         
+        # Separate metric cards so Shots Faced and Goals Conceded are never crowded
         m1, m2, m3, m4, m5, m6 = st.columns(6)
-        m1.metric("Shots Faced", f"{int(gk_rank['shots_faced']):,}")
-        m2.metric("Goals Conceded", f"{int(gk_rank['actual_goals']):,}")
-        m3.metric("Total Positional GSAA", f"{gk_rank['total_gsaa']:+.2f}")
-        m4.metric("Mean GSAA_pos / Shot", f"{gk_rank['gsaa_per_shot']:+.4f}")
-        m5.metric("Avg Bisector Error", f"{gk_rank['avg_bisector_error']:.2f} yds")
-        m6.metric("Avg Line Depth", f"{gk_rank['avg_depth']:.2f} yds")
+        m1.metric("Scouting Profile", gk_rank['archetype'])
+        m2.metric("Shots Faced", f"{int(gk_rank['shots_faced']):,}")
+        m3.metric("Goals Conceded", f"{int(gk_rank['actual_goals']):,}")
+        m4.metric("Total GSAA_pos", f"{gk_rank['total_gsaa']:+.2f}", delta=f"{gk_rank['gsaa_pos_per_100']:+.2f} / 100 shots")
+        m5.metric("Post-Shot Reflex GSAA", f"{gk_rank['reflex_gsaa']:+.2f}", delta=f"Net: {gk_rank['net_gsaa']:+.2f} GSAA")
+        m6.metric("Avg Bisector / Depth", f"{gk_rank['avg_bisector_error']:.2f}y / {gk_rank['avg_depth']:.2f}y")
         
         st.markdown("---")
         col_p1, col_p2 = st.columns([3, 2])
         
         with col_p1:
-            st.subheader(f"Tactical Shot & Position Map: {selected_gk}")
+            st.subheader(f"Tactical Shot & Conceded Goal Diagnostic Map: {selected_gk}")
             fig, ax = plt.subplots(figsize=(9, 6))
             fig.patch.set_facecolor('#ffffff')
             ax.set_facecolor('#f8fafc')
             
             ax.plot([70, 120, 120, 70, 70], [0, 0, 80, 80, 0], color='#cbd5e1', linewidth=1.5)
             ax.plot([102, 102, 120, 120], [18, 62, 62, 18], color='#cbd5e1', linestyle='--', linewidth=1.2)
-            ax.plot([120, 120], [36, 44], color='#dc2626', linewidth=5, label='Goal Line (36–44 yds)')
+            ax.plot([120, 120], [36, 44], color='#0f172a', linewidth=5, label='Goal Line (36–44 yds)')
             
-            goals = gk_data[gk_data['is_goal'] == 1]
             saves = gk_data[gk_data['is_goal'] == 0]
+            goals = gk_data[gk_data['is_goal'] == 1]
+
+            # Categorize conceded goals by positional cause from paper thresholds
+            goals_drift = goals[goals['bisector_dist'] > 2.0]
+            goals_overext = goals[(goals['bisector_dist'] <= 2.0) & (goals['gk_depth'] > 3.0)]
+            goals_aligned = goals[(goals['bisector_dist'] <= 2.0) & (goals['gk_depth'] <= 3.0)]
             
-            ax.scatter(saves['shot_x'], saves['shot_y'], c='#0284c7', label='Saved / Non-Goal Shot', s=50, alpha=0.7)
-            ax.scatter(goals['shot_x'], goals['shot_y'], c='#dc2626', label='Goal Conceded', s=70, marker='X')
-            ax.scatter(gk_data['gk_x'], gk_data['gk_y'], c='#059669', label='GK Freeze-Frame Position', marker='^', s=50, alpha=0.8)
+            ax.scatter(saves['shot_x'], saves['shot_y'], c='#94a3b8', label=f'Saved / Non-Goal ({len(saves)})', s=40, alpha=0.45)
+            ax.scatter(gk_data['gk_x'], gk_data['gk_y'], c='#059669', label='GK Freeze-Frame Position', marker='^', s=40, alpha=0.55)
+            
+            if not goals_aligned.empty:
+                ax.scatter(goals_aligned['shot_x'], goals_aligned['shot_y'], c='#0284c7', label=f'Goal: Sound Position ({len(goals_aligned)})', s=75, marker='X')
+            if not goals_overext.empty:
+                ax.scatter(goals_overext['shot_x'], goals_overext['shot_y'], c='#d97706', label=f'Goal: Over-Extended >3y ({len(goals_overext)})', s=85, marker='X')
+            if not goals_drift.empty:
+                ax.scatter(goals_drift['shot_x'], goals_drift['shot_y'], c='#dc2626', label=f'Goal: Severe Drift >2y ({len(goals_drift)})', s=95, marker='X')
             
             ax.set_xlim(70, 122)
             ax.set_ylim(5, 75)
-            ax.set_title(f"Freeze-Frame Positioning & Shot Locations (N={len(gk_data)})", color='#0f172a', fontweight='bold')
+            ax.set_title(f"Conceded Goals by Positional Cause (N={len(gk_data)} Shots)", color='#0f172a', fontweight='bold')
             ax.set_xlabel("Pitch Length X (Yards)", color='#475569')
             ax.set_ylabel("Pitch Width Y (Yards)", color='#475569')
-            ax.legend(facecolor='#ffffff', edgecolor='#e2e8f0', labelcolor='#0f172a', loc='upper left')
+            ax.legend(facecolor='#ffffff', edgecolor='#e2e8f0', labelcolor='#0f172a', loc='upper left', fontsize=8.5)
             ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1')
             st.pyplot(fig)
             
         with col_p2:
-            st.subheader("Bisector Error Distribution")
-            fig, ax = plt.subplots(figsize=(6, 5.5))
+            st.subheader("Pre-Shot vs. Post-Shot Value & Zone Splits")
+            
+            # Bar chart comparing Baseline xG vs Positional P(Goal) vs Actual Goals
+            fig, ax = plt.subplots(figsize=(6, 3.2))
             fig.patch.set_facecolor('#ffffff')
             ax.set_facecolor('#f8fafc')
-            
-            sns.kdeplot(df['bisector_dist'], ax=ax, color='#94a3b8', label='Dataset Benchmark', fill=True, alpha=0.2)
-            sns.kdeplot(gk_data['bisector_dist'], ax=ax, color='#0284c7', label=selected_gk, fill=True, alpha=0.4, linewidth=2)
-            
-            ax.axvline(gk_data['bisector_dist'].mean(), color='#0284c7', linestyle='--', label=f"GK Avg ({gk_data['bisector_dist'].mean():.2f} yds)")
-            ax.axvline(df['bisector_dist'].mean(), color='#64748b', linestyle=':', label=f"Dataset Avg ({df['bisector_dist'].mean():.2f} yds)")
-            
-            ax.set_xlabel("Bisector Distance Error (Yards)", color='#475569')
-            ax.set_ylabel("Density", color='#475569')
-            ax.set_title("Positioning Alignment vs. Dataset Baseline", color='#0f172a', fontweight='bold')
-            ax.legend(facecolor='#ffffff', edgecolor='#e2e8f0', labelcolor='#0f172a')
-            ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1')
+
+            stages = ['Pre-Shot xG\n(Shot Difficulty)', 'Positional P(Goal)\n(After Positioning)', 'Actual Goals\n(After Execution)']
+            vals = [gk_rank['total_xg_pre'], gk_rank['total_p_goal_pos'], gk_rank['actual_goals']]
+            colors = ['#94a3b8', '#0284c7', '#059669' if gk_rank['actual_goals'] <= gk_rank['total_xg_pre'] else '#dc2626']
+
+            bars = ax.bar(stages, vals, color=colors, width=0.5)
+            for bar, v in zip(bars, vals):
+                ax.text(bar.get_x() + bar.get_width()/2, v + max(vals)*0.02, f"{v:.1f}", ha='center', fontweight='bold', color='#0f172a', fontsize=9)
+            ax.set_ylim(0, max(vals) * 1.18 if max(vals) > 0 else 1)
+            ax.set_ylabel("Cumulative Goals / xG", color='#475569')
+            ax.set_title("Cumulative Goal Prevention Funnel", color='#0f172a', fontweight='bold', fontsize=10.5)
+            ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1', axis='y')
             st.pyplot(fig)
+
+            # Central vs Wide/Tight Angle Split Table
+            st.markdown("##### Angle Zone Breakdown (Central ≥25° vs. Wide/Tight)")
+            gk_zone = gk_data.groupby('angle_zone').agg(
+                shots=('is_goal', 'count'),
+                goals=('is_goal', 'sum'),
+                bisector_err=('bisector_dist', 'mean'),
+                avg_depth=('gk_depth', 'mean'),
+                gsaa_pos=('positional_gsaa', 'sum')
+            ).reset_index()
+            gk_zone['gsaa_per_100'] = (gk_zone['gsaa_pos'] / gk_zone['shots']) * 100
+
+            st.dataframe(
+                gk_zone.rename(columns={
+                    'angle_zone': 'Angle Zone',
+                    'shots': 'Shots',
+                    'goals': 'Goals',
+                    'bisector_err': 'Bisector Err (y)',
+                    'avg_depth': 'Depth (y)',
+                    'gsaa_pos': 'GSAA_pos',
+                    'gsaa_per_100': 'GSAA / 100'
+                }).style.format({
+                    'Bisector Err (y)': '{:.2f}',
+                    'Depth (y)': '{:.2f}',
+                    'GSAA_pos': '{:+.2f}',
+                    'GSAA / 100': '{:+.2f}'
+                }),
+                use_container_width=True,
+                hide_index=True
+            )
 
 # PAGE 3: TACTICAL RISK DRIVERS & MODEL VALIDATION
 elif page == "📐 Tactical Risk Drivers & Model Validation":
     st.subheader("📐 Tactical Risk Drivers & Positional Benchmarks")
     
-    # Plain-English Scouting Takeaways Callout Box
     st.markdown("""
         <div class="scout-callout">
             <h4>🔍 Key Scouting Takeaways: How to Read These Metrics on Film</h4>
@@ -337,7 +434,6 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
         </div>
     """, unsafe_allow_html=True)
 
-    # Scout-Friendly Tactical Benchmarks (Replacing ML Diagnostics)
     depth_corr = df['gk_depth'].corr(df['positional_gsaa']) if not df.empty else -0.281
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
     m_col1.metric("Optimal Alignment Goal Rate", "8.97%", delta="≤ 0.25 yds off-bisector", delta_color="off")
@@ -345,7 +441,7 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
     m_col3.metric("Depth vs. GSAA_pos (r)", f"{depth_corr:.3f}", delta="Penalty > 3.0 yds depth", delta_color="off")
     m_col4.metric("Empirical Shot Sample", f"{len(df):,}" if not df.empty else "98,871", delta="3,961 Matches", delta_color="off")
 
-    st.markdown("##### Empirical Breakdown by Angle Bisector Distance Bins")
+    st.markdown("##### Empirical Breakdown by Angle Bisector Distance Bins (Table 1 Replication)")
     if not df.empty:
         bins = [0.00, 0.25, 0.50, 1.00, 2.00, 5.00]
         labels = ["(0.00, 0.25]", "(0.25, 0.50]", "(0.50, 1.00]", "(1.00, 2.00]", "(2.00, 5.00]"]
@@ -378,7 +474,8 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
                 'Mean P(Goal)_pos': '{:.3f}',
                 'Mean SHAP Impact': '{:+.3f}'
             }),
-            use_container_width=True
+            use_container_width=True,
+            hide_index=True
         )
 
     st.markdown("---")
@@ -414,24 +511,46 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
         ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1')
         st.pyplot(fig)
 
-    # Optional Collapsed Methodology Expander for Analysts
     with st.expander("ℹ️ Technical Model Validation & Calibration Details (For Analysts)"):
         st.markdown("""
         * **Architecture:** Calibrated XGBoost Classifier (`n_estimators=100`, `max_depth=3`, `learning_rate=0.05`) with Isotonic Regression probability calibration.
         * **Validation Scheme:** 5-Fold Match-Grouped Cross-Validation across 3,961 matches to prevent intra-match leakage.
         * **Out-of-Fold Performance:** ROC AUC = **0.807** | Log Loss = **0.262** | Brier Score = **0.075**.
         """)
+
 # PAGE 4: INTERACTIVE GEOMETRY SIMULATOR
 elif page == "🧭 Interactive Geometry Simulator":
     st.subheader("Interactive Angle Bisector & Positional xG Simulator")
+
+    # Preset Tactical Scenarios for Coaches & Scouts
+    preset = st.radio(
+        "Load Tactical Match Scenario Preset:",
+        [
+            "Custom Slider Setup",
+            "Central Edge of Box (18 yds, screened)",
+            "Tight-Angle Cutback (8 yds, wide)",
+            "1v1 Breakaway Over-Extension (12 yds)"
+        ],
+        horizontal=True
+    )
+
+    preset_defaults = {
+        "Custom Slider Setup": (105.0, 30.0, 3.0, 1.2, 1),
+        "Central Edge of Box (18 yds, screened)": (102.0, 40.0, 2.5, 2.2, 2),
+        "Tight-Angle Cutback (8 yds, wide)": (113.0, 24.0, 1.5, 1.8, 0),
+        "1v1 Breakaway Over-Extension (12 yds)": (108.0, 38.0, 5.5, 0.8, 0)
+    }
+    def_x, def_y, def_depth, def_drift, def_occ = preset_defaults[preset]
     
-    col_ctrl1, col_ctrl2 = st.columns(2)
+    col_ctrl1, col_ctrl2, col_ctrl3 = st.columns(3)
     with col_ctrl1:
-        shot_x = st.slider("Shot X Position (Yards):", 70.0, 118.0, 105.0, step=0.5)
-        shot_y = st.slider("Shot Y Position (Yards):", 10.0, 70.0, 30.0, step=0.5)
+        shot_x = st.slider("Shot X Position (Yards):", 70.0, 118.0, def_x, step=0.5)
+        shot_y = st.slider("Shot Y Position (Yards):", 10.0, 70.0, def_y, step=0.5)
     with col_ctrl2:
-        depth = st.slider("GK Depth off Goal Line (Yards, max 12.0):", 0.5, 12.0, 3.0, step=0.25)
-        drift = st.slider("GK Lateral Drift off Bisector (Yards):", -5.0, 5.0, 1.2, step=0.1)
+        depth = st.slider("GK Depth off Goal Line (Yards, max 12.0):", 0.5, 12.0, def_depth, step=0.25)
+        drift = st.slider("GK Lateral Drift off Bisector (Yards):", -5.0, 5.0, def_drift, step=0.1)
+    with col_ctrl3:
+        occlusion = st.slider("Defender Occlusion Corridor Count (1.5y buffer):", 0, 4, def_occ, step=1)
 
     p1 = np.array([120.0, 36.0])
     p2 = np.array([120.0, 44.0])
@@ -460,7 +579,7 @@ elif page == "🧭 Interactive Geometry Simulator":
     w_vec = actual_gk - shot
     bisector_error = abs(w_vec[0] * b_vec[1] - w_vec[1] * b_vec[0])
 
-    logit_base = (0.06 * shot_angle_deg) - (0.14 * shot_dist) + 0.2
+    logit_base = (0.06 * shot_angle_deg) - (0.14 * shot_dist) - (0.12 * occlusion) + 0.25
     base_xg = 1.0 / (1.0 + np.exp(-logit_base))
     
     lateral_penalty = 0.25 * (bisector_error ** 1.5)
@@ -471,13 +590,13 @@ elif page == "🧭 Interactive Geometry Simulator":
     sim_gsaa_pos = base_xg - positional_xg
 
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Shot Distance", f"{shot_dist:.1f} yds")
-    m2.metric("Shot Angle", f"{shot_angle_deg:.1f}°")
+    m1.metric("Shot Distance / Angle", f"{shot_dist:.1f}y / {shot_angle_deg:.1f}°")
+    m2.metric("Occlusion Defenders", f"{occlusion} in sightline")
     m3.metric("Baseline xG_pre", f"{base_xg:.3f}")
     m4.metric("Positional P(Goal)", f"{positional_xg:.3f}", delta=f"{sim_gsaa_pos:+.3f} GSAA_pos")
     m5.metric("Bisector Error (d_bisector)", f"{bisector_error:.2f} yds")
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax = plt.subplots(figsize=(10, 5.8))
     fig.patch.set_facecolor('#ffffff')
     ax.set_facecolor('#f8fafc')
     
@@ -514,12 +633,29 @@ elif page == "🧭 Interactive Geometry Simulator":
 
 # PAGE 5: EXPORT CENTER
 elif page == "📥 Export & Download Center":
-    st.subheader("Export Data & Scouting Reports")
+    st.subheader("Export Scouting Dossiers & Datasets")
     if not rankings_df.empty:
         col_e1, col_e2 = st.columns(2)
         with col_e1:
-            st.markdown("##### Download Aggregated Leaderboard")
-            st.download_button("Download Leaderboard CSV", rankings_df.to_csv(index=False), "goalkeeper_rankings.csv", "text/csv")
+            st.markdown("##### 1. Recruitment Dossier Summary (Shortlist Ready)")
+            st.caption("Includes Archetype classification, Pre-Shot vs. Post-Shot GSAA splits, and Threshold Rates.")
+            dossier_cols = [
+                'goalkeeper', 'archetype', 'matches_played', 'shots_faced', 'actual_goals',
+                'total_gsaa', 'gsaa_pos_per_100', 'reflex_gsaa', 'net_gsaa',
+                'avg_bisector_error', 'avg_depth', 'optimal_align_pct', 'danger_drift_pct', 'over_ext_pct'
+            ]
+            st.download_button(
+                "Download Scouting Dossier CSV",
+                rankings_df[dossier_cols].to_csv(index=False),
+                "goalkeeper_scouting_dossier.csv",
+                "text/csv"
+            )
         with col_e2:
-            st.markdown("##### Download Processed Shot Dataset")
-            st.download_button("Download Processed Shots CSV", df.to_csv(index=False), "goalkeeper_shot_analysis_full.csv", "text/csv")
+            st.markdown("##### 2. Full Processed Shot-Level Dataset")
+            st.caption("All 98,871 spatial freeze-frame shot records with bisector error, depth, occlusion, and SHAP values.")
+            st.download_button(
+                "Download Processed Shots CSV",
+                df.to_csv(index=False),
+                "goalkeeper_shot_analysis_full.csv",
+                "text/csv"
+            )
