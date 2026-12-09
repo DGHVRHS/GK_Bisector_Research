@@ -39,6 +39,29 @@ st.markdown("""
         color: #0f172a !important;
         font-weight: 700 !important;
     }
+    .scout-callout {
+        background-color: #ffffff;
+        border-left: 5px solid #0284c7;
+        border-top: 1px solid #e2e8f0;
+        border-right: 1px solid #e2e8f0;
+        border-bottom: 1px solid #e2e8f0;
+        padding: 18px 22px;
+        border-radius: 8px;
+        margin-bottom: 20px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    }
+    .scout-callout h4 {
+        margin-top: 0;
+        margin-bottom: 10px;
+        color: #0284c7 !important;
+        font-size: 1.05rem;
+    }
+    .scout-callout ul {
+        margin-bottom: 0;
+        padding-left: 20px;
+        color: #1e293b;
+        line-height: 1.6;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -104,8 +127,8 @@ st.sidebar.title("⚽ Navigation & Filters")
 page = st.sidebar.radio("Select View:", [
     "📊 Executive Scouting Dashboard",
     "🎯 Goalkeeper Deep Dive Profile",
-    "🤖 Model Insights & SHAP",
-    "📐 Interactive Geometry Simulator",
+    "📐 Tactical Risk Drivers & Model Validation",
+    "🧭 Interactive Geometry Simulator",
     "📥 Export & Download Center"
 ])
 
@@ -297,10 +320,23 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
             ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1')
             st.pyplot(fig)
 
-# PAGE 3: MODEL INSIGHTS & SHAP
-elif page == "🤖 Model Insights & SHAP":
-    st.subheader("🤖 Calibrated XGBoost & TreeSHAP Positional Risk Drivers")
+# PAGE 3: TACTICAL RISK DRIVERS & MODEL VALIDATION
+elif page == "📐 Tactical Risk Drivers & Model Validation":
+    st.subheader("📐 Tactical Risk Drivers & Model Validation")
     
+    # Plain-English Scouting Takeaways Callout Box
+    st.markdown("""
+        <div class="scout-callout">
+            <h4>🔍 Key Scouting Takeaways: How to Read These Metrics on Film</h4>
+            <ul>
+                <li><strong>Optimal Alignment Zone (≤ 0.25 yds off-bisector):</strong> Goalkeepers who stay tightly centered on the shot-to-post bisector hold goal conversion to <strong>8.97%</strong> (reducing expected goal risk by <strong>-0.033 SHAP</strong>).</li>
+                <li><strong>The 2-Yard Danger Threshold (2.00–5.00 yds off-bisector):</strong> Severe lateral misalignment causes goal conversion to nearly triple to <strong>26.60%</strong> (adding <strong>+0.053 SHAP</strong> in pure positional risk), forcing keepers to rely on low-percentage reflex dives.</li>
+                <li><strong>Over-Extension Penalty (&gt; 3.0 yds off the goal line):</strong> While stepping up cuts down angle on close-range shots, advancing beyond 3.0 yards correlates negatively with <em>GSAA<sub>pos</sub></em> (<strong>r = -0.281</strong>), exposing keepers to lobbed finishes and square cutbacks.</li>
+                <li><strong>Traffic &amp; Screened Sightlines:</strong> Checking <em>occlusion count</em> alongside bisector drift reveals whether a keeper drifted off-center deliberately to peek around defenders or due to poor footwork setup.</li>
+            </ul>
+        </div>
+    """, unsafe_allow_html=True)
+
     depth_corr = df['gk_depth'].corr(df['positional_gsaa']) if not df.empty else -0.281
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
     m_col1.metric("5-Fold OOF ROC AUC", "0.807")
@@ -378,7 +414,7 @@ elif page == "🤖 Model Insights & SHAP":
         st.pyplot(fig)
 
 # PAGE 4: INTERACTIVE GEOMETRY SIMULATOR
-elif page == "📐 Interactive Geometry Simulator":
+elif page == "🧭 Interactive Geometry Simulator":
     st.subheader("Interactive Angle Bisector & Positional xG Simulator")
     
     col_ctrl1, col_ctrl2 = st.columns(2)
