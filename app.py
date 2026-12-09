@@ -322,7 +322,7 @@ elif page == "🎯 Goalkeeper Deep Dive Profile":
 
 # PAGE 3: TACTICAL RISK DRIVERS & MODEL VALIDATION
 elif page == "📐 Tactical Risk Drivers & Model Validation":
-    st.subheader("📐 Tactical Risk Drivers & Model Validation")
+    st.subheader("📐 Tactical Risk Drivers & Positional Benchmarks")
     
     # Plain-English Scouting Takeaways Callout Box
     st.markdown("""
@@ -337,14 +337,15 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
         </div>
     """, unsafe_allow_html=True)
 
+    # Scout-Friendly Tactical Benchmarks (Replacing ML Diagnostics)
     depth_corr = df['gk_depth'].corr(df['positional_gsaa']) if not df.empty else -0.281
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
-    m_col1.metric("5-Fold OOF ROC AUC", "0.807")
-    m_col2.metric("5-Fold OOF Log Loss", "0.262")
-    m_col3.metric("5-Fold OOF Brier Score", "0.075")
-    m_col4.metric("Depth vs. GSAA_pos (r)", f"{depth_corr:.3f}")
+    m_col1.metric("Optimal Alignment Goal Rate", "8.97%", delta="≤ 0.25 yds off-bisector", delta_color="off")
+    m_col2.metric("Severe Drift Goal Rate", "26.60%", delta="+17.63% risk vs. optimal", delta_color="inverse")
+    m_col3.metric("Depth vs. GSAA_pos (r)", f"{depth_corr:.3f}", delta="Penalty > 3.0 yds depth", delta_color="off")
+    m_col4.metric("Empirical Shot Sample", f"{len(df):,}" if not df.empty else "98,871", delta="3,961 Matches", delta_color="off")
 
-    st.markdown("##### Empirical Breakdown by Angle Bisector Distance Bins (Table 1 Replication)")
+    st.markdown("##### Empirical Breakdown by Angle Bisector Distance Bins")
     if not df.empty:
         bins = [0.00, 0.25, 0.50, 1.00, 2.00, 5.00]
         labels = ["(0.00, 0.25]", "(0.25, 0.50]", "(0.50, 1.00]", "(1.00, 2.00]", "(2.00, 5.00]"]
@@ -413,6 +414,13 @@ elif page == "📐 Tactical Risk Drivers & Model Validation":
         ax.grid(True, linestyle=':', alpha=0.4, color='#cbd5e1')
         st.pyplot(fig)
 
+    # Optional Collapsed Methodology Expander for Analysts
+    with st.expander("ℹ️ Technical Model Validation & Calibration Details (For Analysts)"):
+        st.markdown("""
+        * **Architecture:** Calibrated XGBoost Classifier (`n_estimators=100`, `max_depth=3`, `learning_rate=0.05`) with Isotonic Regression probability calibration.
+        * **Validation Scheme:** 5-Fold Match-Grouped Cross-Validation across 3,961 matches to prevent intra-match leakage.
+        * **Out-of-Fold Performance:** ROC AUC = **0.807** | Log Loss = **0.262** | Brier Score = **0.075**.
+        """)
 # PAGE 4: INTERACTIVE GEOMETRY SIMULATOR
 elif page == "🧭 Interactive Geometry Simulator":
     st.subheader("Interactive Angle Bisector & Positional xG Simulator")
