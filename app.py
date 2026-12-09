@@ -196,11 +196,11 @@ sort_choice = st.sidebar.selectbox(
 )
 
 with st.sidebar.expander("📖 Scout Metric Glossary"):
-    st.markdown("""
+    st.markdown(r"""
     * **GSAA_pos:** Pre-shot xG minus positional goal probability ($xG_{pre} - P(Goal)_{pos}$). Positive = saves goals via positioning before the shot.
-    * **Reflex GSAA:** Positional goal probability minus actual goals ($P(Goal)_{pos} - Goals$). Isolates post-shot diving & reflexes.
-    * **Bisector Error:** Yards off the ideal shot-to-goalpost center ray ($\le 0.25\text{y}$ optimal; $> 2.0\text{y}$ danger zone).
-    * **Line Depth:** Yards advanced off the goal line ($> 3.0\text{y}$ increases lob/cutback exposure).
+    * **Reflex GSAA:** Positional goal probability minus actual goals ($P(Goal)_{pos} - \text{Goals}$). Isolates post-shot diving & reflexes.
+    * **Bisector Error:** Yards off the ideal shot-to-goalpost center ray (≤ 0.25 yds optimal; > 2.0 yds danger zone).
+    * **Line Depth:** Yards advanced off the goal line (> 3.0 yds increases lob/cutback exposure).
     """)
 
 rankings_df = compute_rankings(df, min_shots, zone_filter, sort_choice)
